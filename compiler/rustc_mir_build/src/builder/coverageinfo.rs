@@ -111,6 +111,8 @@ impl CoverageInfoBuilder {
     }
 }
 
+mod mcdc;
+
 impl<'tcx> Builder<'_, 'tcx> {
     /// Does nothing if `-Cinstrument-coverage` is not enabled.
     ///
