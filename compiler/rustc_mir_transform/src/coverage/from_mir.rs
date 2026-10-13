@@ -57,7 +57,9 @@ fn filtered_statement_span<'tcx>(
         // These PointKind variants contribute to normal code spans.
         PointKind::Expr | PointKind::ImplicitElse | PointKind::FunctionEnd => {}
         // Ignore branch-outcome points for normal span extraction.
-        PointKind::BranchOutcome { .. } => return None,
+        PointKind::BranchOutcome { .. }
+        | PointKind::MCDCConditionOutcome { .. }
+        | PointKind::MCDCDecisionOutcome { .. } => return None,
     }
     if hir_info.nodes_to_ignore.contains(&hir_id) {
         return None;

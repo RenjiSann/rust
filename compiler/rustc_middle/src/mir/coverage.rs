@@ -82,6 +82,11 @@ pub enum PointKind {
     /// - The boolean expression being tested
     /// - The initializer expression (RHS) of a fallible `let`
     BranchOutcome { outcome: bool },
+
+    /// FIXME: Document
+    MCDCConditionOutcome { outcome: bool },
+    /// FIXME: Document
+    MCDCDecisionOutcome { outcome: bool },
 }
 
 #[derive(Clone, PartialEq, TyEncodable, TyDecodable, StableHash)]
