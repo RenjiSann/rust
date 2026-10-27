@@ -638,8 +638,27 @@ fn write_mir_intro<'tcx>(
     // Add an empty line before the first block is printed.
     writeln!(w)?;
 
+    if let Some(early_info) = &body.coverage_early_info {
+        write_coverage_early_info(early_info, w)?;
+    }
     if let Some(mir_info) = &body.coverage_mir_info {
         write_coverage_mir_info(mir_info, w)?;
+    }
+
+    Ok(())
+}
+
+fn write_coverage_early_info(
+    early_info: &coverage::CoverageEarlyInfo,
+    w: &mut dyn io::Write,
+) -> io::Result<()> {
+    let coverage::CoverageEarlyInfo { .. } = early_info;
+
+    // Only add an extra trailing newline if we printed at least one thing.
+    let mut did_print = false;
+
+    if did_print {
+        writeln!(w)?;
     }
 
     Ok(())
