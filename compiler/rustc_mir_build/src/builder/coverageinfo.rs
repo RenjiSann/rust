@@ -1,9 +1,52 @@
 use rustc_hir::HirId;
-use rustc_middle::mir::coverage::{CoverageKind, PointKind};
+use rustc_middle::mir::coverage::{CoverageEarlyInfo, CoverageKind, PointKind};
 use rustc_middle::mir::{self, BasicBlock, SourceInfo, Statement};
 use rustc_middle::thir;
+use rustc_middle::ty::TyCtxt;
+use rustc_span::def_id::LocalDefId;
 
 use crate::builder::Builder;
+
+mod mcdc;
+
+/// Collects coverage-related information during MIR building, to eventually be
+/// turned into a function's [`CoverageEarlyInfo`] when MIR building is complete.
+pub(crate) struct CoverageInfoBuilder {
+    mcdc_builder: Option<mcdc::MCDCInfoBuilder>,
+}
+
+impl CoverageInfoBuilder {
+    /// Creates a new coverage info builder, but only if coverage instrumentation
+    /// is enabled and `def_id` represents a function that is eligible for coverage.
+    pub(crate) fn new_if_enabled(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Option<Self> {
+        if !tcx.sess.instrument_coverage() || !tcx.is_eligible_for_coverage(def_id) {
+            return None;
+        }
+
+        Some(Self {
+            mcdc_builder: tcx
+                .sess
+                .instrument_coverage_mcdc()
+                .then(|| mcdc::MCDCInfoBuilder::default()),
+        })
+    }
+
+    pub(crate) fn into_done(self) -> Box<CoverageEarlyInfo> {
+        let Self { mcdc_builder } = self;
+
+        Box::new(CoverageEarlyInfo {
+            mcdc_info: mcdc_builder.map(mcdc::MCDCInfoBuilder::into_done),
+        })
+    }
+
+    pub(crate) fn as_done(&self) -> Box<CoverageEarlyInfo> {
+        let Self { mcdc_builder } = self;
+
+        Box::new(CoverageEarlyInfo {
+            mcdc_info: mcdc_builder.as_ref().map(mcdc::MCDCInfoBuilder::as_done),
+        })
+    }
+}
 
 impl<'tcx> Builder<'_, 'tcx> {
     /// Does nothing if `-Cinstrument-coverage` is not enabled.
@@ -150,6 +193,7 @@ impl<'tcx> Builder<'_, 'tcx> {
         );
 
         self.push_coverage_points_for_branch_outcomes(expr, true_block, false_block);
+        self.maybe_mcdc_record_condition(expr, true_block, false_block);
 
         let join_block = self.cfg.start_new_block();
         self.cfg.goto(true_block, source_info, join_block);
