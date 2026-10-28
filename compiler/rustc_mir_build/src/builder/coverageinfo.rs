@@ -19,6 +19,8 @@ use crate::builder::{Builder, CFG};
 pub(crate) struct CoverageInfoBuilder {
     /// Maps condition expressions to their enclosing `!`, for better instrumentation.
     nots: FxHashMap<ExprId, NotInfo>,
+
+    mcdc_builder: Option<mcdc::MCDCInfoBuilder>,
 }
 
 #[derive(Clone, Copy)]
@@ -39,7 +41,13 @@ impl CoverageInfoBuilder {
             return None;
         }
 
-        Some(Self { nots: FxHashMap::default() })
+        Some(Self {
+            nots: FxHashMap::default(),
+            mcdc_builder: tcx
+                .sess
+                .instrument_coverage_mcdc()
+                .then(|| mcdc::MCDCInfoBuilder::default()),
+        })
     }
 
     /// Unary `!` expressions inside an `if` condition are lowered by lowering
@@ -87,27 +95,31 @@ impl CoverageInfoBuilder {
 
     fn register_two_way_branch<'tcx>(
         &mut self,
+        tcx: TyCtxt<'tcx>,
         cfg: &mut CFG<'tcx>,
         source_info: SourceInfo,
         true_block: BasicBlock,
         false_block: BasicBlock,
     ) {
+        if let Some(mcdc_info) = &self.mcdc_builder {
+            if let Err(e) = mcdc_info.record_leaf_condition(span, true_marker, false_marker) {
+                tcx.dcx().emit_warn(e);
+            }
+        }
     }
 
     pub(crate) fn into_done(self) -> Box<CoverageEarlyInfo> {
-        let Self { nots: _ } = self;
+        let Self { nots: _, mcdc_builder } = self;
 
-        // For simplicity, always return an info struct (without Option), even
-        // if there's nothing interesting in it.
-        Box::new(CoverageEarlyInfo {})
+        Box::new(CoverageEarlyInfo {
+            mcdc_info: mcdc_builder.map(mcdc::MCDCInfoBuilder::into_done),
+        })
     }
 
     pub(crate) fn as_done(&self) -> Box<CoverageEarlyInfo> {
-        let &Self { nots: _ } = self;
+        let Self { nots: _, mcdc_builder } = self;
 
-        // For simplicity, always return an info struct (without Option), even
-        // if there's nothing interesting in it.
-        Box::new(CoverageEarlyInfo {})
+        Box::new(CoverageEarlyInfo { mcdc_info: mcdc_builder.as_ref().map(mcdc::MCDCInfoBuilder::as_done) })
     }
 }
 

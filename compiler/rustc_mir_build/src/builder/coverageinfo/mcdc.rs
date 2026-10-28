@@ -1,5 +1,6 @@
-use rustc_middle::mir::coverage::BlockMarkerId;
-use rustc_middle::mir::coverage::mcdc::{ConditionId, ConditionInfo, ConditionSpan, DecisionSpan};
+use rustc_middle::mir::coverage::mcdc::{
+    Condition, ConditionId, ConditionNode, Decision, EarlyInfo, MarkerId,
+};
 use rustc_middle::thir::LogicalOp;
 use rustc_middle::ty::TyCtxt;
 use rustc_span::{Span, bug};
@@ -7,6 +8,11 @@ use tracing::instrument;
 
 use crate::builder::Builder;
 use crate::diagnostics::MCDCConditionNumberExceeded;
+
+enum FinishedDecision {
+    MCDCDecision(Decision),
+    StandaloneBranch, // FIXME: Handle this case
+}
 
 /// This struct is responsible for tracking a visited decision, assigning
 /// [`ConditionId`]s to its conditions and building its BDD (Binary Decision
@@ -51,66 +57,57 @@ use crate::diagnostics::MCDCConditionNumberExceeded;
 struct MCDCDecisionBuilder {
     /// The stack of [`ConditionInfo`]s representing the BDD of the decision we
     /// visited so far.
-    bdd_node_stack: Vec<ConditionInfo>,
-
-    /// The spans for leaf condition we already visited.
-    conditions: Vec<ConditionSpan>,
+    bdd_node_stack: Vec<ConditionNode>,
 
     /// The decision span currently being built when visiting a decision, `None`
     /// otherwise.
-    decision: Option<DecisionSpan>,
+    decision: Option<Decision>,
 }
 
 impl MCDCDecisionBuilder {
     /// Record new condition nodes linked by `logical_op` in the BDD.
-    fn record_operator(&mut self, logical_op: LogicalOp, span: Span, decision_depth: u16) {
-        let decision = match self.decision.as_mut() {
-            Some(decision) => {
-                decision.span = decision.span.to(span);
-                decision
-            }
-            None => self.decision.insert(DecisionSpan {
-                span,
-                end_markers: Vec::new(),
-                decision_depth,
-                num_conditions: 0,
-            }),
-        };
+    fn record_operator(&mut self, logical_op: LogicalOp, decision_depth: u16) {
+        let decision = self.decision.get_or_insert_with(|| Decision {
+            end_markers: Vec::new(),
+            conditions: Vec::new(),
+            num_conditions: 0,
+            decision_depth,
+        });
 
         // Top of the stack is not a leaf condition, pop it and stack both
         // sides of the `logical_op` instead.
         let parent_condition = self.bdd_node_stack.pop().unwrap_or_else(|| {
             assert_eq!(decision.num_conditions, 0, "No condition means num_conditions should be 0");
             decision.num_conditions += 1;
-            ConditionInfo {
-                condition_id: ConditionId::START,
-                true_next_id: None,
-                false_next_id: None,
-            }
+            ConditionNode { id: ConditionId::START, true_id: None, false_id: None }
         });
 
-        let lhs_id = parent_condition.condition_id;
-        let rhs_id = ConditionId::from(decision.num_conditions);
+        let lhs_id = parent_condition.id;
+        // Clamp the condition ID to MAX, to avoid panicking.
+        // This creates an invalid struct, but further validation in
+        // [`MCDCDecisionBuilder::try_finish_decision`] detects decisions with
+        // too many conditions.
+        let rhs_id = ConditionId::from(decision.num_conditions.min(ConditionId::MAX_AS_USIZE));
         decision.num_conditions += 1;
 
         // If OP is AND, RHS will be checked only if LHS is true.
         // If OP is OR, RHS will be checked only if LHS is false.
         let lhs = match logical_op {
-            LogicalOp::And => ConditionInfo {
-                condition_id: lhs_id,
-                true_next_id: Some(rhs_id),
-                false_next_id: parent_condition.false_next_id,
+            LogicalOp::And => ConditionNode {
+                id: lhs_id,
+                true_id: Some(rhs_id),
+                false_id: parent_condition.false_id,
             },
-            LogicalOp::Or => ConditionInfo {
-                condition_id: lhs_id,
-                true_next_id: parent_condition.true_next_id,
-                false_next_id: Some(rhs_id),
+            LogicalOp::Or => ConditionNode {
+                id: lhs_id,
+                true_id: parent_condition.true_id,
+                false_id: Some(rhs_id),
             },
         };
-        let rhs = ConditionInfo {
-            condition_id: rhs_id,
-            true_next_id: parent_condition.true_next_id,
-            false_next_id: parent_condition.false_next_id,
+        let rhs = ConditionNode {
+            id: rhs_id,
+            true_id: parent_condition.true_id,
+            false_id: parent_condition.false_id,
         };
 
         self.bdd_node_stack.push(rhs);
@@ -125,31 +122,36 @@ impl MCDCDecisionBuilder {
     /// condition spans.
     fn try_finish_decision(
         &mut self,
-        span: Span,
-        true_marker: BlockMarkerId,
-        false_marker: BlockMarkerId,
-    ) -> Option<(DecisionSpan, Vec<ConditionSpan>)> {
-        let condition_info = self.bdd_node_stack.pop()?;
+        true_marker: MarkerId,
+        false_marker: MarkerId,
+    ) -> Option<FinishedDecision> {
+        let Some(condition_node) = self.bdd_node_stack.pop() else {
+            // If there's no existing node, it means we didn't encounter a
+            // boolean operator above this condition, so it must be a
+            // single condition decision.
+
+            unimplemented!("Handle single condition decisions")
+        };
+
         let Some(decision) = self.decision.as_mut() else {
-            bug!("decision should have been created by now")
+            bug!("decision should have been created by now");
         };
 
         // if true_next_id is None, it means that this condition's evaluation
         // to true will make the decision true.
-        if condition_info.true_next_id.is_none() {
+        if condition_node.true_id.is_none() {
             decision.end_markers.push(true_marker);
         }
-        if condition_info.false_next_id.is_none() {
+        if condition_node.false_id.is_none() {
             decision.end_markers.push(false_marker);
         }
 
         // The condition_info is a leaf condition, make it a branch span.
-        self.conditions.push(ConditionSpan { span, condition_info, true_marker, false_marker });
+        decision.conditions.push(Condition { bdd_node: condition_node, true_marker, false_marker });
 
         if self.bdd_node_stack.is_empty() {
             // There is no more condition to the decision, return the resulting spans
-            let conditions = std::mem::take(&mut self.conditions);
-            self.decision.take().map(|decision| (decision, conditions))
+            self.decision.take().map(|decision| FinishedDecision::MCDCDecision(decision))
         } else {
             None
         }
@@ -181,7 +183,7 @@ pub(crate) struct MCDCInfoBuilder {
     decision_builder_stack: Vec<MCDCDecisionBuilder>,
 
     /// The list of computed decisions so far.
-    decisions: Vec<(DecisionSpan, Vec<ConditionSpan>)>,
+    decisions: Vec<Decision>,
 }
 
 impl Default for MCDCInfoBuilder {
@@ -215,43 +217,60 @@ impl MCDCInfoBuilder {
             bug!("Unexpected empty decision builder stack")
         };
 
-        decision_builder.record_operator(logical_op, span, depth);
+        decision_builder.record_operator(logical_op, depth);
     }
 
-    #[instrument(level = "debug", skip(self, tcx), fields(depth = MCDCInfoBuilder::decision_depth(self)))]
+    #[instrument(level = "debug", skip(self), fields(depth = MCDCInfoBuilder::decision_depth(self)))]
     pub(crate) fn record_leaf_condition(
         &mut self,
-        tcx: TyCtxt<'_>,
         span: Span,
-        true_marker: BlockMarkerId,
-        false_marker: BlockMarkerId,
-    ) {
+        true_marker: MarkerId,
+        false_marker: MarkerId,
+    ) -> Result<(), MCDCConditionNumberExceeded> {
         let Some(decision_builder) = self.decision_builder_stack.last_mut() else {
             bug!("Unexpected empty decision builder stack")
         };
 
-        if let Some((decision, conditions)) =
-            decision_builder.try_finish_decision(span, true_marker, false_marker)
-        {
-            let num_conditions = conditions.len();
-            assert_eq!(
-                num_conditions, decision.num_conditions,
-                "decision.num_conditions should equal conditions.len()"
-            );
+        match decision_builder.try_finish_decision(true_marker, false_marker) {
+            // Decision was completed, save it.
+            Some(FinishedDecision::MCDCDecision(decision)) => {
+                let num_conditions = decision.conditions.len();
+                assert_eq!(
+                    num_conditions, decision.num_conditions,
+                    "decision.num_conditions should equal conditions.len()"
+                );
 
-            match num_conditions {
-                1..=ConditionId::MAX_AS_USIZE => self.decisions.push((decision, conditions)),
+                match num_conditions {
+                    1..=ConditionId::MAX_NUM_CONDITIONS => self.decisions.push(decision),
 
-                0 => bug!("decision has no condition"),
+                    0 => bug!("decision has no condition"),
 
-                // LLVM does not support decisions with more conditions.
-                _ => tcx.dcx().emit_warn(MCDCConditionNumberExceeded {
-                    span: decision.span,
-                    max_conditions: ConditionId::MAX_AS_USIZE,
-                    num_conditions,
-                }),
+                    // LLVM does not support decisions with more conditions.
+                    _ => {
+                        // Upon error, decision_builder should be in a
+                        // sound state for the next decision.
+                        debug_assert!(decision_builder.is_empty());
+
+                        return Err(MCDCConditionNumberExceeded {
+                            // FIXME: This is only the span of the last
+                            // condition, when we'd like to have the whole decision
+                            span,
+                            max_conditions: ConditionId::MAX_NUM_CONDITIONS,
+                            num_conditions,
+                        });
+                    }
+                }
             }
+            // Decision is a simple condition without an operator,
+            // save it to instrument it with branch coverage.
+            Some(FinishedDecision::StandaloneBranch) => {
+                unimplemented!()
+            }
+            // Decision isn't complete yet
+            None => {}
         }
+
+        Ok(())
     }
 
     /// Called when visiting inside a condition leaf, to correctly record
@@ -267,7 +286,7 @@ impl MCDCInfoBuilder {
     #[instrument(level = "debug", skip(self), fields(before = MCDCInfoBuilder::decision_depth(self)))]
     fn decrement_depth(&mut self) {
         let Some(top_builder) = self.decision_builder_stack.pop() else {
-            bug!("Unexpected empty decision builder stack")
+            bug!("Unexpected empty decision builder stack");
         };
         if !top_builder.is_empty() {
             bug!("Popped a decision builder with unfinished decision in it")
@@ -276,25 +295,25 @@ impl MCDCInfoBuilder {
 
     #[inline]
     #[instrument(level = "debug")]
-    pub(crate) fn into_done(self) -> Vec<(DecisionSpan, Vec<ConditionSpan>)> {
-        self.decisions
+    pub(crate) fn into_done(self) -> EarlyInfo {
+        EarlyInfo { decisions: self.decisions }
     }
 
     #[inline]
     #[instrument(level = "debug")]
-    pub(crate) fn as_done(&self) -> &[(DecisionSpan, Vec<ConditionSpan>)] {
-        self.decisions.as_slice()
+    pub(crate) fn as_done(&self) -> EarlyInfo {
+        EarlyInfo { decisions: self.decisions.clone() }
     }
 }
 
 impl Builder<'_, '_> {
     #[inline]
-    fn mcdc_info_as_mut(&mut self) -> Option<&mut MCDCInfoBuilder> {
-        self.coverage_info.as_mut().and_then(|cov_info| cov_info.mcdc_info.as_mut())
+    fn mcdc_builder_as_mut(&mut self) -> Option<&mut MCDCInfoBuilder> {
+        self.coverage_info.as_mut().and_then(|cov_info| cov_info.mcdc_builder.as_mut())
     }
 
     pub(crate) fn maybe_mcdc_record_operator(&mut self, logical_op: LogicalOp, span: Span) {
-        if let Some(mcdc_builder) = self.mcdc_info_as_mut() {
+        if let Some(mcdc_builder) = self.mcdc_builder_as_mut() {
             mcdc_builder.record_operator(logical_op, span);
         }
     }
@@ -303,13 +322,13 @@ impl Builder<'_, '_> {
     // before calling `f(self)`, and pop it afterwards. Otherwise, simply run
     // `f(self)`.
     pub(crate) fn in_mcdc_sub_scope<T>(&mut self, mut f: impl FnMut(&mut Self) -> T) -> T {
-        if let Some(mcdc_builder) = self.mcdc_info_as_mut() {
+        if let Some(mcdc_builder) = self.mcdc_builder_as_mut() {
             mcdc_builder.increment_depth();
         };
 
         let result = f(self);
 
-        if let Some(mcdc_builder) = self.mcdc_info_as_mut() {
+        if let Some(mcdc_builder) = self.mcdc_builder_as_mut() {
             mcdc_builder.decrement_depth();
         };
         result

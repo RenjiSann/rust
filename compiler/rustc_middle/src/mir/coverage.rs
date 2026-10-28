@@ -194,6 +194,73 @@ pub struct CoverageMirInfo {
 #[derive(Clone, Debug)]
 #[derive(TyEncodable, TyDecodable, Hash, StableHash)]
 pub struct CoverageEarlyInfo {
+    pub mcdc_info: Option<mcdc::EarlyInfo>,
+}
+
+pub mod mcdc {
+    use rustc_hir::HirId;
+    use rustc_macros::{StableHash, TyDecodable, TyEncodable};
+
+    #[derive(Debug, Clone, Copy)]
+    #[derive(TyEncodable, TyDecodable, Hash, StableHash)]
+    pub struct MarkerId {
+        pub hir_id: HirId,
+        pub outcome: bool,
+    }
+
+    #[derive(Debug, Clone)]
+    #[derive(TyEncodable, TyDecodable, Hash, StableHash)]
+    pub struct EarlyInfo {
+        pub decisions: Vec<Decision>,
+    }
+
+    /// Built from THIR during MIR lowering. Keeps track of a lowered boolean
+    /// expression.
+    #[derive(Debug, Clone)]
+    #[derive(TyEncodable, TyDecodable, Hash, StableHash)]
+    pub struct Decision {
+        pub decision_depth: u16,
+        pub num_conditions: usize,
+        pub end_markers: Vec<MarkerId>,
+        pub conditions: Vec<Condition>,
+    }
+
+    #[derive(Debug, Clone)]
+    #[derive(TyEncodable, TyDecodable, Hash, StableHash)]
+    pub struct Condition {
+        pub bdd_node: ConditionNode,
+        pub true_marker: MarkerId,
+        pub false_marker: MarkerId,
+    }
+
+    rustc_index::newtype_index! {
+        /// Indexes a specific condition within a decision.
+        ///
+        /// LLVM accepts at most 32767 conditions within a decision,
+        /// thus making the maximum valid index 32766.
+        #[stable_hash]
+        #[encodable]
+        #[orderable]
+        #[max=32_766]
+        #[debug_format = "Condition({})"]
+        pub struct ConditionId {}
+    }
+
+    impl ConditionId {
+        pub const START: Self = Self::from_u32(0);
+        pub const MAX_AS_USIZE: usize = Self::MAX.as_usize();
+        pub const MAX_NUM_CONDITIONS: usize = Self::MAX_AS_USIZE + 1;
+    }
+
+    /// Node of the BDD (Binary Decision Diagram) of a decision.
+    /// Required for building MC/DC mappings.
+    #[derive(Debug, Clone)]
+    #[derive(TyEncodable, TyDecodable, Hash, StableHash)]
+    pub struct ConditionNode {
+        pub id: ConditionId,
+        pub true_id: Option<ConditionId>,
+        pub false_id: Option<ConditionId>,
+    }
 }
 
 /// Contains information needed during codegen, obtained by inspecting the
