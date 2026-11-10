@@ -657,6 +657,13 @@ fn write_coverage_early_info(
     // Only add an extra trailing newline if we printed at least one thing.
     let mut did_print = false;
 
+    if let Some(mcdc_info) = &early_info.mcdc_info {
+        for coverage::mcdc::Decision { decision_depth, num_conditions, ..} in &mcdc_info.decisions {
+            did_print = true;
+            writeln!(w, "{INDENT}MCDC Decision with {num_conditions} conditions (depth={decision_depth})")?;
+        }
+    }
+
     if did_print {
         writeln!(w)?;
     }

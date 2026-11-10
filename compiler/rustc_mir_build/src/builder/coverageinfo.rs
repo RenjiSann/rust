@@ -11,6 +11,8 @@ use rustc_span::def_id::LocalDefId;
 
 use crate::builder::{Builder, CFG};
 
+mod mcdc;
+
 /// Collects coverage-related information during MIR building, to eventually be
 /// turned into a function's [`CoverageEarlyInfo`] when MIR building is complete.
 ///
@@ -93,21 +95,6 @@ impl CoverageInfoBuilder {
         }
     }
 
-    fn register_two_way_branch<'tcx>(
-        &mut self,
-        tcx: TyCtxt<'tcx>,
-        cfg: &mut CFG<'tcx>,
-        source_info: SourceInfo,
-        true_block: BasicBlock,
-        false_block: BasicBlock,
-    ) {
-        if let Some(mcdc_info) = &self.mcdc_builder {
-            if let Err(e) = mcdc_info.record_leaf_condition(span, true_marker, false_marker) {
-                tcx.dcx().emit_warn(e);
-            }
-        }
-    }
-
     pub(crate) fn into_done(self) -> Box<CoverageEarlyInfo> {
         let Self { nots: _, mcdc_builder } = self;
 
@@ -119,11 +106,11 @@ impl CoverageInfoBuilder {
     pub(crate) fn as_done(&self) -> Box<CoverageEarlyInfo> {
         let Self { nots: _, mcdc_builder } = self;
 
-        Box::new(CoverageEarlyInfo { mcdc_info: mcdc_builder.as_ref().map(mcdc::MCDCInfoBuilder::as_done) })
+        Box::new(CoverageEarlyInfo {
+            mcdc_info: mcdc_builder.as_ref().map(mcdc::MCDCInfoBuilder::as_done),
+        })
     }
 }
-
-mod mcdc;
 
 impl<'tcx> Builder<'_, 'tcx> {
     /// Does nothing if `-Cinstrument-coverage` is not enabled.
@@ -270,6 +257,7 @@ impl<'tcx> Builder<'_, 'tcx> {
         );
 
         self.push_coverage_points_for_branch_outcomes(expr, true_block, false_block);
+        self.maybe_mcdc_record_condition(expr, true_block, false_block);
 
         let join_block = self.cfg.start_new_block();
         self.cfg.goto(true_block, source_info, join_block);

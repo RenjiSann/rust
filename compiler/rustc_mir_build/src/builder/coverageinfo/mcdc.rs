@@ -1,8 +1,10 @@
+use rustc_hir::HirId;
 use rustc_middle::mir::coverage::mcdc::{
     Condition, ConditionId, ConditionNode, Decision, EarlyInfo, MarkerId,
 };
-use rustc_middle::thir::LogicalOp;
-use rustc_middle::ty::TyCtxt;
+use rustc_middle::mir::coverage::{CoverageKind, PointKind};
+use rustc_middle::mir::{self, BasicBlock, SourceInfo, Statement};
+use rustc_middle::thir::{self, LogicalOp};
 use rustc_span::{Span, bug};
 use tracing::instrument;
 
@@ -210,7 +212,7 @@ impl MCDCInfoBuilder {
     }
 
     #[instrument(level = "debug", skip(self), fields(depth = MCDCInfoBuilder::decision_depth(self)))]
-    pub(crate) fn record_operator(&mut self, logical_op: LogicalOp, span: Span) {
+    pub(crate) fn record_operator(&mut self, logical_op: LogicalOp) {
         let depth = self.decision_depth();
 
         let Some(decision_builder) = self.decision_builder_stack.last_mut() else {
@@ -306,15 +308,50 @@ impl MCDCInfoBuilder {
     }
 }
 
-impl Builder<'_, '_> {
+impl<'tcx> Builder<'_, 'tcx> {
     #[inline]
     fn mcdc_builder_as_mut(&mut self) -> Option<&mut MCDCInfoBuilder> {
         self.coverage_info.as_mut().and_then(|cov_info| cov_info.mcdc_builder.as_mut())
     }
 
-    pub(crate) fn maybe_mcdc_record_operator(&mut self, logical_op: LogicalOp, span: Span) {
+    pub(crate) fn maybe_mcdc_record_operator(&mut self, logical_op: LogicalOp) {
         if let Some(mcdc_builder) = self.mcdc_builder_as_mut() {
-            mcdc_builder.record_operator(logical_op, span);
+            mcdc_builder.record_operator(logical_op);
+        }
+    }
+
+    pub(crate) fn maybe_mcdc_record_condition(
+        &mut self,
+        expr: &thir::Expr<'tcx>,
+        true_block: BasicBlock,
+        false_block: BasicBlock,
+    ) {
+        let hir_id = self.recover_hir_id_for_expr(expr);
+        let source_info = self.source_info(expr.span);
+
+        let mut push_coverage_point = |block, point_kind| {
+            self.cfg.push(
+                block,
+                Statement::new(
+                    source_info,
+                    mir::StatementKind::Coverage(CoverageKind::Point { point_kind, hir_id }),
+                ),
+            );
+        };
+
+        if let Some(cov_info) = self.coverage_info.as_mut()
+            && let Some(mcdc_info) = cov_info.mcdc_builder.as_mut()
+        {
+            debug_assert!(self.tcx.sess.instrument_coverage_mcdc());
+
+            push_coverage_point(true_block, PointKind::MCDCConditionOutcome { outcome: true });
+            push_coverage_point(false_block, PointKind::MCDCConditionOutcome { outcome: false });
+
+            if let Err(e) =
+                mcdc_info.record_leaf_condition(source_info.span, hir_id)
+            {
+                self.tcx.dcx().emit_warn(e);
+            }
         }
     }
 

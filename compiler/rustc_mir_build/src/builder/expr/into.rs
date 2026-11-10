@@ -157,6 +157,10 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 let condition_scope = this.local_scope();
                 let source_info = this.source_info(expr.span);
 
+                // For MC/DC instrumentation, record the encountered operator
+                // before lowering the right hand side.
+                this.maybe_mcdc_record_operator(op);
+
                 // We first evaluate the left-hand side of the predicate ...
                 let (true_block, false_block) =
                     this.in_if_then_scope(condition_scope, expr.span, |this| {
