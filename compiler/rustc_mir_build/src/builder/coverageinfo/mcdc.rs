@@ -124,8 +124,7 @@ impl MCDCDecisionBuilder {
     /// condition spans.
     fn try_finish_decision(
         &mut self,
-        true_marker: MarkerId,
-        false_marker: MarkerId,
+        hir_id: HirId
     ) -> Option<FinishedDecision> {
         let Some(condition_node) = self.bdd_node_stack.pop() else {
             // If there's no existing node, it means we didn't encounter a
@@ -139,17 +138,17 @@ impl MCDCDecisionBuilder {
             bug!("decision should have been created by now");
         };
 
-        // if true_next_id is None, it means that this condition's evaluation
+        // if true_id is None, it means that this condition's evaluation
         // to true will make the decision true.
         if condition_node.true_id.is_none() {
-            decision.end_markers.push(true_marker);
+            decision.end_markers.push(MarkerId { hir_id, outcome: true });
         }
         if condition_node.false_id.is_none() {
-            decision.end_markers.push(false_marker);
+            decision.end_markers.push(MarkerId { hir_id, outcome: false });
         }
 
         // The condition_info is a leaf condition, make it a branch span.
-        decision.conditions.push(Condition { bdd_node: condition_node, true_marker, false_marker });
+        decision.conditions.push(Condition { condition_node, hir_id });
 
         if self.bdd_node_stack.is_empty() {
             // There is no more condition to the decision, return the resulting spans
@@ -226,14 +225,13 @@ impl MCDCInfoBuilder {
     pub(crate) fn record_leaf_condition(
         &mut self,
         span: Span,
-        true_marker: MarkerId,
-        false_marker: MarkerId,
+        hir_id: HirId
     ) -> Result<(), MCDCConditionNumberExceeded> {
         let Some(decision_builder) = self.decision_builder_stack.last_mut() else {
             bug!("Unexpected empty decision builder stack")
         };
 
-        match decision_builder.try_finish_decision(true_marker, false_marker) {
+        match decision_builder.try_finish_decision(hir_id) {
             // Decision was completed, save it.
             Some(FinishedDecision::MCDCDecision(decision)) => {
                 let num_conditions = decision.conditions.len();

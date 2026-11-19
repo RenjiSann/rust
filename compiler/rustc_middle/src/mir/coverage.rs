@@ -228,9 +228,8 @@ pub mod mcdc {
     #[derive(Debug, Clone)]
     #[derive(TyEncodable, TyDecodable, Hash, StableHash)]
     pub struct Condition {
-        pub bdd_node: ConditionNode,
-        pub true_marker: MarkerId,
-        pub false_marker: MarkerId,
+        pub condition_node: ConditionNode,
+        pub hir_id: HirId,
     }
 
     rustc_index::newtype_index! {
