@@ -8,7 +8,7 @@ use rustc_span::{ExpnKind, Span, SyntaxContext};
 use crate::coverage::graph::CoverageGraph;
 use crate::coverage::hir_info::ExtractedHirInfo;
 use crate::coverage::mappings::MappingsError;
-use crate::coverage::{branch, from_mir};
+use crate::coverage::{branch, from_mir, mcdc};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SpanWithBcb {
@@ -63,6 +63,9 @@ pub(crate) struct ExpnNode {
     /// Branch spans belonging to this expansion.
     pub(crate) branch_spans: Vec<branch::BranchSpan>,
 
+    /// Branch spans belonging to this expansion.
+    pub(crate) mcdc_spans: Vec<mcdc::MCDCDecisionSpan>,
+
     /// Hole spans belonging to this expansion, to be carved out from the
     /// code spans during span refinement.
     pub(crate) hole_spans: Vec<Span>,
@@ -91,6 +94,8 @@ impl ExpnNode {
             minmax_bcbs: None,
 
             branch_spans: vec![],
+
+            mcdc_spans: vec![],
 
             hole_spans: vec![],
         }
@@ -179,6 +184,17 @@ pub(crate) fn build_expn_tree<'tcx>(
         for branch_span in branch_spans {
             if let Some(node) = nodes.get_mut(&branch_span.span.ctxt()) {
                 node.branch_spans.push(branch_span);
+            }
+        }
+    }
+
+    // Associate each MC/DC span (both decision and condition) with its
+    // corresponding expansion tree node
+    if tcx.sess.instrument_coverage_mcdc() {
+        let mcdc_spans = mcdc::extract_mcdc_spans(tcx, mir_body, graph);
+        for mcdc_span in mcdc_spans {
+            if let Some(node) = nodes.get_mut(&mcdc_span.span.ctxt()) {
+                node.mcdc_spans.push(mcdc_span);
             }
         }
     }
