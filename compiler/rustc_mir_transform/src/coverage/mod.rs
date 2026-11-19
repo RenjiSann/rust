@@ -1,4 +1,4 @@
-use rustc_middle::mir::coverage::{CoverageKind, CoverageMirInfo};
+use rustc_middle::mir::coverage::{CoverageKind, CoverageMirInfo, Mapping};
 use rustc_middle::mir::{self, BasicBlock, Statement, StatementKind, TerminatorKind};
 use rustc_middle::ty::TyCtxt;
 use tracing::{debug, debug_span, trace};
@@ -15,6 +15,7 @@ mod from_mir;
 mod graph;
 mod hir_info;
 mod mappings;
+mod mcdc;
 pub(super) mod query;
 mod spans;
 #[cfg(test)]
@@ -70,14 +71,33 @@ fn instrument_function_for_coverage<'tcx>(tcx: TyCtxt<'tcx>, mir_body: &mut mir:
 
     ////////////////////////////////////////////////////
     // Extract coverage spans and other mapping info from MIR.
-    let ExtractedMappings { mappings } =
-        match mappings::extract_mappings_from_mir(tcx, mir_body, &hir_info, &graph) {
+    let expn_tree = match expansion::build_expn_tree(tcx, mir_body, &hir_info, &graph) {
+        Ok(expn_tree) => expn_tree,
+        Err(error) => {
+            tracing::debug!(?error, "mapping extraction failed; skipping this function");
+            return;
+        }
+    };
+
+    let ExtractedMappings { mut mappings } =
+        match mappings::extract_mappings_from_mir(tcx, &hir_info, &graph, &expn_tree) {
             Ok(m) => m,
             Err(error) => {
                 tracing::debug!(?error, "mapping extraction failed; skipping this function");
                 return;
             }
         };
+
+    let mcdc_data = mcdc::extract_mcdc_metadata(&hir_info, &expn_tree);
+
+    // Use the MC/DC data to create the MC/DC mappings, and add them to the rest of mappings
+    if let Some((mir_decision_info, _)) = &mcdc_data {
+        mappings.extend(mir_decision_info.iter().flat_map(|mir_dec_info| {
+            [Mapping::from(mir_dec_info)]
+                .into_iter()
+                .chain(mir_dec_info.conditions_info.iter().map(Mapping::from))
+        }));
+    }
 
     // Use the coverage graph to prepare intermediate data that will eventually
     // be used to assign physical counters and counter expressions to points in
@@ -88,6 +108,10 @@ fn instrument_function_for_coverage<'tcx>(tcx: TyCtxt<'tcx>, mir_body: &mut mir:
     // Inject coverage statements into MIR.
     inject_coverage_statements(mir_body, &graph);
 
+    if let Some((mir_decision_info, _)) = &mcdc_data {
+        mcdc::inject_mcdc_statements(mir_body, &graph, &mir_decision_info);
+    }
+
     mir_body.coverage_mir_info = Some(Box::new(CoverageMirInfo {
         function_source_hash: hir_info.function_source_hash,
 
@@ -95,6 +119,7 @@ fn instrument_function_for_coverage<'tcx>(tcx: TyCtxt<'tcx>, mir_body: &mut mir:
         priority_list,
 
         mappings,
+        mcdc_info: mcdc_data.map(|(_, mcdc_info)| mcdc_info),
     }));
 }
 

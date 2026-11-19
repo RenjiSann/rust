@@ -129,10 +129,10 @@ impl Debug for CoverageKind {
             }
             CoverageKind::VirtualCounter { bcb } => write!(fmt, "VirtualCounter({bcb:?})"),
             CoverageKind::MCDCTmpIdxUpdate { incr, decision_depth } => {
-                write!(fmt, "MCDCDecisionIdxUpdate(incr={incr}, depth={decision_depth})")
+                write!(fmt, "mcdc::TmpIdxUpdate(incr={incr}, depth={decision_depth})")
             }
             CoverageKind::MCDCTestVectorBitmapUpdate { bitmap_idx, decision_depth } => {
-                write!(fmt, "MCDCTestVectorBitmapUpdate({bitmap_idx}, depth={decision_depth})")
+                write!(fmt, "mcdc::TestVectorBitmapUpdate({bitmap_idx}, depth={decision_depth})")
             }
         }
     }
@@ -218,6 +218,7 @@ pub struct CoverageMirInfo {
     pub priority_list: Vec<BasicCoverageBlock>,
 
     pub mappings: Vec<Mapping>,
+    pub mcdc_info: Option<mcdc::MIRInfo>,
 }
 
 /// Coverage information for a function, collected in advance at the THIR/MIR
@@ -235,6 +236,19 @@ pub struct CoverageEarlyInfo {
 }
 
 pub mod mcdc {
+
+    /// Information required for MC/DC codegen.
+    #[derive(Debug, Clone)]
+    #[derive(TyEncodable, TyDecodable, Hash, StableHash)]
+    pub struct MIRInfo {
+        /// Total number of test vector across all decisions in the function.
+        pub bitmap_size: usize,
+
+        /// Number of temporaries required in the function
+        /// to handle nested decisions.
+        pub num_temporaries: u16,
+    }
+
     use rustc_hir::HirId;
     use rustc_macros::{StableHash, TyDecodable, TyEncodable};
 
@@ -291,7 +305,7 @@ pub mod mcdc {
 
     /// Node of the BDD (Binary Decision Diagram) of a decision.
     /// Required for building MC/DC mappings.
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, Copy)]
     #[derive(TyEncodable, TyDecodable, Hash, StableHash)]
     pub struct ConditionNode {
         pub id: ConditionId,

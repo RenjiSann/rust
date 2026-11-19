@@ -1,10 +1,9 @@
-use rustc_middle::mir;
 use rustc_middle::mir::coverage::{Mapping, MappingKind};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::ExpnKind;
 
 use crate::coverage::branch;
-use crate::coverage::expansion::{self, ExpnTree};
+use crate::coverage::expansion::ExpnTree;
 use crate::coverage::graph::CoverageGraph;
 use crate::coverage::hir_info::ExtractedHirInfo;
 use crate::coverage::spans::extract_refined_covspans;
@@ -25,12 +24,10 @@ pub(crate) struct ExtractedMappings {
 /// coverage mapping data for inclusion in MIR.
 pub(crate) fn extract_mappings_from_mir<'tcx>(
     tcx: TyCtxt<'tcx>,
-    mir_body: &mir::Body<'tcx>,
     hir_info: &ExtractedHirInfo,
     graph: &CoverageGraph,
+    expn_tree: &ExpnTree
 ) -> Result<ExtractedMappings, MappingsError> {
-    let expn_tree = expansion::build_expn_tree(tcx, mir_body, hir_info, graph)?;
-
     let mut mappings = vec![];
 
     // Extract ordinary code mappings from MIR statement/terminator spans.
