@@ -159,7 +159,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
 
                 // For MC/DC instrumentation, record the encountered operator
                 // before lowering the right hand side.
-                this.maybe_mcdc_record_operator(op);
+                this.maybe_mcdc_record_operator(expr);
 
                 // We first evaluate the left-hand side of the predicate ...
                 let (true_block, false_block) =

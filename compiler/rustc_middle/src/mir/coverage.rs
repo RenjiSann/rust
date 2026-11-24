@@ -256,6 +256,7 @@ pub mod mcdc {
     #[derive(Debug, Clone)]
     #[derive(TyEncodable, TyDecodable, Hash, StableHash)]
     pub struct Decision {
+        pub hir_id: HirId,
         pub decision_depth: u16,
         pub num_conditions: usize,
         pub end_markers: Vec<MarkerId>,

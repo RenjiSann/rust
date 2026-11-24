@@ -4,17 +4,12 @@ use rustc_middle::mir::coverage::mcdc::{
 };
 use rustc_middle::mir::coverage::{CoverageKind, PointKind};
 use rustc_middle::mir::{self, BasicBlock, SourceInfo, Statement};
-use rustc_middle::thir::{self, LogicalOp};
+use rustc_middle::thir::{self, ExprKind, LogicalOp};
 use rustc_span::{Span, bug};
 use tracing::instrument;
 
 use crate::builder::Builder;
 use crate::diagnostics::MCDCConditionNumberExceeded;
-
-enum FinishedDecision {
-    MCDCDecision(Decision),
-    StandaloneBranch, // FIXME: Handle this case
-}
 
 /// This struct is responsible for tracking a visited decision, assigning
 /// [`ConditionId`]s to its conditions and building its BDD (Binary Decision
@@ -68,8 +63,9 @@ struct MCDCDecisionBuilder {
 
 impl MCDCDecisionBuilder {
     /// Record new condition nodes linked by `logical_op` in the BDD.
-    fn record_operator(&mut self, logical_op: LogicalOp, decision_depth: u16) {
+    fn record_operator(&mut self, logical_op: LogicalOp, hir_id: HirId, decision_depth: u16) {
         let decision = self.decision.get_or_insert_with(|| Decision {
+            hir_id,
             end_markers: Vec::new(),
             conditions: Vec::new(),
             num_conditions: 0,
@@ -122,10 +118,7 @@ impl MCDCDecisionBuilder {
     /// [`ConditionSpan`] from it. If the stack is empty afterwards, it
     /// means the decision was completely visited, so return the decision and
     /// condition spans.
-    fn try_finish_decision(
-        &mut self,
-        hir_id: HirId
-    ) -> Option<FinishedDecision> {
+    fn try_finish_decision(&mut self, hir_id: HirId) -> Option<Decision> {
         let Some(condition_node) = self.bdd_node_stack.pop() else {
             // If there's no existing node, it means we didn't encounter a
             // boolean operator above this condition, so it must be a
@@ -152,7 +145,7 @@ impl MCDCDecisionBuilder {
 
         if self.bdd_node_stack.is_empty() {
             // There is no more condition to the decision, return the resulting spans
-            self.decision.take().map(|decision| FinishedDecision::MCDCDecision(decision))
+            self.decision.take()
         } else {
             None
         }
@@ -211,21 +204,21 @@ impl MCDCInfoBuilder {
     }
 
     #[instrument(level = "debug", skip(self), fields(depth = MCDCInfoBuilder::decision_depth(self)))]
-    pub(crate) fn record_operator(&mut self, logical_op: LogicalOp) {
+    pub(crate) fn record_operator(&mut self, logical_op: LogicalOp, hir_id: HirId) {
         let depth = self.decision_depth();
 
         let Some(decision_builder) = self.decision_builder_stack.last_mut() else {
             bug!("Unexpected empty decision builder stack")
         };
 
-        decision_builder.record_operator(logical_op, depth);
+        decision_builder.record_operator(logical_op, hir_id, depth);
     }
 
     #[instrument(level = "debug", skip(self), fields(depth = MCDCInfoBuilder::decision_depth(self)))]
     pub(crate) fn record_leaf_condition(
         &mut self,
         span: Span,
-        hir_id: HirId
+        hir_id: HirId,
     ) -> Result<(), MCDCConditionNumberExceeded> {
         let Some(decision_builder) = self.decision_builder_stack.last_mut() else {
             bug!("Unexpected empty decision builder stack")
@@ -233,7 +226,7 @@ impl MCDCInfoBuilder {
 
         match decision_builder.try_finish_decision(hir_id) {
             // Decision was completed, save it.
-            Some(FinishedDecision::MCDCDecision(decision)) => {
+            Some(decision) => {
                 let num_conditions = decision.conditions.len();
                 assert_eq!(
                     num_conditions, decision.num_conditions,
@@ -260,11 +253,6 @@ impl MCDCInfoBuilder {
                         });
                     }
                 }
-            }
-            // Decision is a simple condition without an operator,
-            // save it to instrument it with branch coverage.
-            Some(FinishedDecision::StandaloneBranch) => {
-                unimplemented!()
             }
             // Decision isn't complete yet
             None => {}
@@ -312,9 +300,17 @@ impl<'tcx> Builder<'_, 'tcx> {
         self.coverage_info.as_mut().and_then(|cov_info| cov_info.mcdc_builder.as_mut())
     }
 
-    pub(crate) fn maybe_mcdc_record_operator(&mut self, logical_op: LogicalOp) {
+    pub(crate) fn maybe_mcdc_record_operator(&mut self, expr: &thir::Expr<'tcx>) {
+        let hir_id = self.recover_hir_id_for_expr(expr);
+
+        let ExprKind::LogicalOp { op: op @ LogicalOp::And | op @ LogicalOp::Or, lhs: _, rhs: _ } =
+            expr.kind
+        else {
+            bug!("maybe_mcdc_record_operator must be called on logical AND or OR");
+        };
+
         if let Some(mcdc_builder) = self.mcdc_builder_as_mut() {
-            mcdc_builder.record_operator(logical_op);
+            mcdc_builder.record_operator(op, hir_id);
         }
     }
 
@@ -345,9 +341,7 @@ impl<'tcx> Builder<'_, 'tcx> {
             push_coverage_point(true_block, PointKind::MCDCConditionOutcome { outcome: true });
             push_coverage_point(false_block, PointKind::MCDCConditionOutcome { outcome: false });
 
-            if let Err(e) =
-                mcdc_info.record_leaf_condition(source_info.span, hir_id)
-            {
+            if let Err(e) = mcdc_info.record_leaf_condition(source_info.span, hir_id) {
                 self.tcx.dcx().emit_warn(e);
             }
         }

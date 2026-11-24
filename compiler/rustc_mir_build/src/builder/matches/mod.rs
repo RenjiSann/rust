@@ -110,8 +110,8 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         let expr_span = expr.span;
 
         match expr.kind {
-            ExprKind::LogicalOp { op: op @ LogicalOp::And, lhs, rhs } => {
-                this.maybe_mcdc_record_operator(op);
+            ExprKind::LogicalOp { op: LogicalOp::And, lhs, rhs } => {
+                this.maybe_mcdc_record_operator(expr);
 
                 // A condition of `lhs && rhs` is fairly straightforward.
                 // We can just lower them in sequence, and break if either is false.
@@ -120,8 +120,8 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     this.lower_if_condition(lhs_true_block, rhs, args).into_block();
                 rhs_true_block.unit()
             }
-            ExprKind::LogicalOp { op: op @ LogicalOp::Or, lhs, rhs } => {
-                this.maybe_mcdc_record_operator(op);
+            ExprKind::LogicalOp { op: LogicalOp::Or, lhs, rhs } => {
+                this.maybe_mcdc_record_operator(expr);
 
                 // A condition of `lhs || rhs` is more complicated, because we need to
                 // short-circuit if `lhs` is *true*. So an inner condition-scope is needed.
