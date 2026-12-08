@@ -3,7 +3,7 @@ use rustc_middle::mir::coverage::mcdc::{
     Condition, ConditionId, ConditionNode, Decision, EarlyInfo, MarkerId,
 };
 use rustc_middle::mir::coverage::{CoverageKind, PointKind};
-use rustc_middle::mir::{self, BasicBlock, SourceInfo, Statement};
+use rustc_middle::mir::{self, BasicBlock, Statement};
 use rustc_middle::thir::{self, ExprKind, LogicalOp};
 use rustc_span::{Span, bug};
 use tracing::instrument;
@@ -118,13 +118,31 @@ impl MCDCDecisionBuilder {
     /// [`ConditionSpan`] from it. If the stack is empty afterwards, it
     /// means the decision was completely visited, so return the decision and
     /// condition spans.
-    fn try_finish_decision(&mut self, hir_id: HirId) -> Option<Decision> {
+    fn record_leaf_condition(&mut self, hir_id: HirId, depth: u16) -> Option<Decision> {
         let Some(condition_node) = self.bdd_node_stack.pop() else {
-            // If there's no existing node, it means we didn't encounter a
-            // boolean operator above this condition, so it must be a
-            // single condition decision.
+            // 1-condition decision case, create a new decision on the fly.
+            debug_assert!(
+                self.decision.is_none(),
+                "decision is malformed: existing decision with no condition"
+            );
 
-            unimplemented!("Handle single condition decisions")
+            return Some(Decision {
+                hir_id,
+                decision_depth: depth,
+                num_conditions: 1,
+                end_markers: vec![
+                    MarkerId { hir_id, outcome: true },
+                    MarkerId { hir_id, outcome: false },
+                ],
+                conditions: vec![Condition {
+                    condition_node: ConditionNode {
+                        id: ConditionId::START,
+                        true_id: None,
+                        false_id: None,
+                    },
+                    hir_id,
+                }],
+            });
         };
 
         let Some(decision) = self.decision.as_mut() else {
@@ -220,11 +238,13 @@ impl MCDCInfoBuilder {
         span: Span,
         hir_id: HirId,
     ) -> Result<(), MCDCConditionNumberExceeded> {
+        let depth = self.decision_depth();
+
         let Some(decision_builder) = self.decision_builder_stack.last_mut() else {
             bug!("Unexpected empty decision builder stack")
         };
 
-        match decision_builder.try_finish_decision(hir_id) {
+        match decision_builder.record_leaf_condition(hir_id, depth) {
             // Decision was completed, save it.
             Some(decision) => {
                 let num_conditions = decision.conditions.len();
