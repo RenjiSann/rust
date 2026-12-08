@@ -1,38 +1,18 @@
-use std::assert_matches;
-use std::collections::hash_map::Entry;
-
-use rustc_data_structures::fx::FxHashMap;
 use rustc_hir::HirId;
 use rustc_middle::mir::coverage::{CoverageEarlyInfo, CoverageKind, PointKind};
-use rustc_middle::mir::{self, BasicBlock, SourceInfo, Statement, UnOp};
-use rustc_middle::thir::{self, ExprId, ExprKind, Pat, Thir};
+use rustc_middle::mir::{self, BasicBlock, SourceInfo, Statement};
+use rustc_middle::thir;
 use rustc_middle::ty::TyCtxt;
 use rustc_span::def_id::LocalDefId;
 
-use crate::builder::{Builder, CFG};
+use crate::builder::Builder;
 
 mod mcdc;
 
 /// Collects coverage-related information during MIR building, to eventually be
 /// turned into a function's [`CoverageEarlyInfo`] when MIR building is complete.
-///
-/// FIXME(Zalathar): Now that we have [`CoverageKind::Point`], we should be able
-/// to remove this and perform HIR-aware analysis during instrumentation instead.
 pub(crate) struct CoverageInfoBuilder {
-    /// Maps condition expressions to their enclosing `!`, for better instrumentation.
-    nots: FxHashMap<ExprId, NotInfo>,
-
     mcdc_builder: Option<mcdc::MCDCInfoBuilder>,
-}
-
-#[derive(Clone, Copy)]
-struct NotInfo {
-    /// When visiting the associated expression as a branch condition, treat this
-    /// enclosing `!` as the branch condition instead.
-    enclosing_not: ExprId,
-    /// True if the associated expression is nested within an odd number of `!`
-    /// expressions relative to `enclosing_not` (inclusive of `enclosing_not`).
-    is_flipped: bool,
 }
 
 impl CoverageInfoBuilder {
@@ -44,7 +24,6 @@ impl CoverageInfoBuilder {
         }
 
         Some(Self {
-            nots: FxHashMap::default(),
             mcdc_builder: tcx
                 .sess
                 .instrument_coverage_mcdc()
@@ -52,51 +31,8 @@ impl CoverageInfoBuilder {
         })
     }
 
-    /// Unary `!` expressions inside an `if` condition are lowered by lowering
-    /// their argument instead, and then reversing the then/else arms of that `if`.
-    ///
-    /// That's awkward for branch coverage instrumentation, so to work around that
-    /// we pre-emptively visit any affected `!` expressions, and record extra
-    /// information that [`Builder::visit_coverage_branch_condition`] can use to
-    /// synthesize branch instrumentation for the enclosing `!`.
-    pub(crate) fn visit_unary_not(&mut self, thir: &Thir<'_>, unary_not: ExprId) {
-        assert_matches!(thir[unary_not].kind, ExprKind::Unary { op: UnOp::Not, .. });
-
-        // The information collected by this visitor is only needed when branch
-        // coverage or higher is enabled.
-
-        self.visit_with_not_info(
-            thir,
-            unary_not,
-            // Set `is_flipped: false` for the `!` itself, so that its enclosed
-            // expression will have `is_flipped: true`.
-            NotInfo { enclosing_not: unary_not, is_flipped: false },
-        );
-    }
-
-    fn visit_with_not_info(&mut self, thir: &Thir<'_>, expr_id: ExprId, not_info: NotInfo) {
-        match self.nots.entry(expr_id) {
-            // This expression has already been marked by an enclosing `!`.
-            Entry::Occupied(_) => return,
-            Entry::Vacant(entry) => entry.insert(not_info),
-        };
-
-        match thir[expr_id].kind {
-            ExprKind::Unary { op: UnOp::Not, arg } => {
-                // Invert the `is_flipped` flag for the contents of this `!`.
-                let not_info = NotInfo { is_flipped: !not_info.is_flipped, ..not_info };
-                self.visit_with_not_info(thir, arg, not_info);
-            }
-            ExprKind::Scope { value, .. } => self.visit_with_not_info(thir, value, not_info),
-            ExprKind::ValueExpr { source } => self.visit_with_not_info(thir, source, not_info),
-            // All other expressions (including `&&` and `||`) don't need any
-            // special handling of their contents, so stop visiting.
-            _ => {}
-        }
-    }
-
     pub(crate) fn into_done(self) -> Box<CoverageEarlyInfo> {
-        let Self { nots: _, mcdc_builder } = self;
+        let Self { mcdc_builder } = self;
 
         Box::new(CoverageEarlyInfo {
             mcdc_info: mcdc_builder.map(mcdc::MCDCInfoBuilder::into_done),
@@ -104,7 +40,7 @@ impl CoverageInfoBuilder {
     }
 
     pub(crate) fn as_done(&self) -> Box<CoverageEarlyInfo> {
-        let Self { nots: _, mcdc_builder } = self;
+        let Self { mcdc_builder } = self;
 
         Box::new(CoverageEarlyInfo {
             mcdc_info: mcdc_builder.as_ref().map(mcdc::MCDCInfoBuilder::as_done),
