@@ -201,4 +201,29 @@ impl<'tcx> Builder<'_, 'tcx> {
         // Any subsequent codegen in the caller should use the new join block.
         *block = join_block;
     }
+
+    /// Instrument branch creation if MC/DC branch.
+    /// Note that MC/DC instrumentation is used to infer branch mappings in
+    /// later stages, so to avoid duplicate mappings, MC/DC disables branch
+    /// coverage points insertion.
+    pub(crate) fn visit_coverage_branch(
+        &mut self,
+        scrutinee_expr: &thir::Expr<'tcx>,
+        true_block: BasicBlock,
+        false_block: BasicBlock,
+    ) {
+        if self.tcx.sess.instrument_coverage_mcdc() {
+            self.maybe_mcdc_record_condition(scrutinee_expr, true_block, false_block);
+        } else if self.tcx.sess.instrument_coverage_branch() {
+            self.push_coverage_points_for_branch_outcomes(scrutinee_expr, true_block, false_block);
+        }
+    }
+
+    /// If MC/DC coverage is enabled, track the logical boolean operator
+    /// for later instrumentation.
+    pub(crate) fn visit_coverage_binop(&mut self, expr: &thir::Expr<'tcx>) {
+        // For MC/DC instrumentation, record the encountered operator
+        // before lowering the right hand side.
+        self.maybe_mcdc_record_operator(expr)
+    }
 }

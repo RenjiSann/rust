@@ -111,7 +111,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
 
         match expr.kind {
             ExprKind::LogicalOp { op: LogicalOp::And, lhs, rhs } => {
-                this.maybe_mcdc_record_operator(expr);
+                this.visit_coverage_binop(expr);
 
                 // A condition of `lhs && rhs` is fairly straightforward.
                 // We can just lower them in sequence, and break if either is false.
@@ -121,7 +121,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 rhs_true_block.unit()
             }
             ExprKind::LogicalOp { op: LogicalOp::Or, lhs, rhs } => {
-                this.maybe_mcdc_record_operator(expr);
+                this.visit_coverage_binop(expr);
 
                 // A condition of `lhs || rhs` is more complicated, because we need to
                 // short-circuit if `lhs` is *true*. So an inner condition-scope is needed.
@@ -202,9 +202,8 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 let term = TerminatorKind::if_(operand, true_block, false_block);
 
                 // Record branch coverage info for this condition.
-                // (Does nothing if branch coverage is not enabled.)
-                this.push_coverage_points_for_branch_outcomes(expr, true_block, false_block);
-                this.maybe_mcdc_record_condition(expr, true_block, false_block);
+                // (Does nothing if branch or MC/DC coverage is not enabled.)
+                this.visit_coverage_branch(expr, true_block, false_block);
 
                 let source_info = this.source_info(expr_span);
                 this.cfg.terminate(block, source_info, term);
@@ -2370,9 +2369,8 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         let true_block =
             self.bind_pattern(self.source_info(pat.span), true_branch, &[], scrutinee.span, None);
 
-        // If branch coverage is enabled, record this branch.
-        self.push_coverage_points_for_branch_outcomes(scrutinee, true_block, false_block);
-        self.maybe_mcdc_record_condition(scrutinee, true_block, false_block);
+        // If branch or MC/DC coverage is enabled, record this branch.
+        self.visit_coverage_branch(scrutinee, true_block, false_block);
 
         true_block.unit()
     }
