@@ -8,13 +8,13 @@
                           ^1
   ------------------
   |  Branch (LL:8): [True: 1, False: 1]
-  |  Branch (LL:13): [True: 1, False: 0]
+  |  Branch (LL:14): [True: 1, False: 0]
   ------------------
   |---> MC/DC Decision Region (LL:8) to (LL:15)
   |
   |  Number of Conditions: 2
   |     Condition C1 --> (LL:8)
-  |     Condition C2 --> (LL:13)
+  |     Condition C2 --> (LL:14)
   |
   |  MC/DC Test Vectors:
   |
@@ -38,13 +38,13 @@
                           ^1
   ------------------
   |  Branch (LL:8): [True: 1, False: 1]
-  |  Branch (LL:13): [True: 1, False: 0]
+  |  Branch (LL:15): [True: 1, False: 0]
   ------------------
   |---> MC/DC Decision Region (LL:8) to (LL:16)
   |
   |  Number of Conditions: 2
   |     Condition C1 --> (LL:8)
-  |     Condition C2 --> (LL:13)
+  |     Condition C2 --> (LL:15)
   |
   |  MC/DC Test Vectors:
   |
@@ -82,8 +82,8 @@
   |  Executed:
   |
   |     C1, C2, C3    Result
-  |  1 { T,  F,  F  = T      }
-  |  2 { T,  F,  T  = F      }
+  |  1 { T,  F,  F  = F      }
+  |  2 { T,  F,  T  = T      }
   |
   |  C1-Pair: not covered
   |  C2-Pair: not covered
@@ -146,3 +146,4 @@
    LL|       |fn say(message: &str) {
    LL|       |    core::hint::black_box(message);
    LL|       |}
+
