@@ -144,6 +144,8 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 success_block.unit()
             }
             ExprKind::Unary { op: UnOp::Not, arg } => {
+                this.visit_coverage_unary_not(expr_id);
+
                 // For a condition of `!cond`, lower `cond` as its own condition,
                 // then invert the meaning of the true/false blocks.
                 // This avoids an intermediate temporary for negating the condition value.
@@ -203,7 +205,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
 
                 // Record branch coverage info for this condition.
                 // (Does nothing if branch or MC/DC coverage is not enabled.)
-                this.visit_coverage_branch(expr, true_block, false_block);
+                this.visit_coverage_branch(expr_id, true_block, false_block);
 
                 let source_info = this.source_info(expr_span);
                 this.cfg.terminate(block, source_info, term);
@@ -2370,7 +2372,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             self.bind_pattern(self.source_info(pat.span), true_branch, &[], scrutinee.span, None);
 
         // If branch or MC/DC coverage is enabled, record this branch.
-        self.visit_coverage_branch(scrutinee, true_block, false_block);
+        self.visit_coverage_branch(scrutinee_id, true_block, false_block);
 
         true_block.unit()
     }

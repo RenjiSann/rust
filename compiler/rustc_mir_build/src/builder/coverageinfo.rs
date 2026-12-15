@@ -1,18 +1,32 @@
+use std::collections::hash_map::Entry;
+use std::debug_assert_matches;
+
+use rustc_data_structures::fx::FxHashMap;
 use rustc_hir::HirId;
 use rustc_middle::mir::coverage::{CoverageEarlyInfo, CoverageKind, PointKind};
-use rustc_middle::mir::{self, BasicBlock, SourceInfo, Statement};
-use rustc_middle::thir;
+use rustc_middle::mir::{self, BasicBlock, SourceInfo, Statement, UnOp};
+use rustc_middle::thir::{self, ExprKind};
 use rustc_middle::ty::TyCtxt;
+use rustc_span::bug;
 use rustc_span::def_id::LocalDefId;
 
 use crate::builder::Builder;
 
 mod mcdc;
 
+#[derive(Debug, Clone, Copy)]
+struct NotInfo {
+    root_not: thir::ExprId,
+    is_flipped: bool,
+}
+
 /// Collects coverage-related information during MIR building, to eventually be
 /// turned into a function's [`CoverageEarlyInfo`] when MIR building is complete.
 pub(crate) struct CoverageInfoBuilder {
     mcdc_builder: Option<mcdc::MCDCInfoBuilder>,
+
+    /// Tracks unary nots for MC/DC instrumentatation.
+    nots: FxHashMap<thir::ExprId, NotInfo>,
 }
 
 impl CoverageInfoBuilder {
@@ -28,11 +42,12 @@ impl CoverageInfoBuilder {
                 .sess
                 .instrument_coverage_mcdc()
                 .then(|| mcdc::MCDCInfoBuilder::default()),
+            nots: Default::default(),
         })
     }
 
     pub(crate) fn into_done(self) -> Box<CoverageEarlyInfo> {
-        let Self { mcdc_builder } = self;
+        let Self { mcdc_builder, .. } = self;
 
         Box::new(CoverageEarlyInfo {
             mcdc_info: mcdc_builder.map(mcdc::MCDCInfoBuilder::into_done),
@@ -40,7 +55,7 @@ impl CoverageInfoBuilder {
     }
 
     pub(crate) fn as_done(&self) -> Box<CoverageEarlyInfo> {
-        let Self { mcdc_builder } = self;
+        let Self { mcdc_builder, .. } = self;
 
         Box::new(CoverageEarlyInfo {
             mcdc_info: mcdc_builder.as_ref().map(mcdc::MCDCInfoBuilder::as_done),
@@ -208,14 +223,28 @@ impl<'tcx> Builder<'_, 'tcx> {
     /// coverage points insertion.
     pub(crate) fn visit_coverage_branch(
         &mut self,
-        scrutinee_expr: &thir::Expr<'tcx>,
-        true_block: BasicBlock,
-        false_block: BasicBlock,
+        scrutinee_id: thir::ExprId,
+        mut true_block: BasicBlock,
+        mut false_block: BasicBlock,
     ) {
         if self.tcx.sess.instrument_coverage_mcdc() {
-            self.maybe_mcdc_record_condition(scrutinee_expr, true_block, false_block);
+            let Some(cov_info) = &mut self.coverage_info else {
+                bug!("coverage_info should exist");
+            };
+            if cov_info
+                .nots
+                .get(&scrutinee_id)
+                .is_some_and(|NotInfo { is_flipped, .. }| *is_flipped)
+            {
+                std::mem::swap(&mut true_block, &mut false_block);
+            }
+            self.maybe_mcdc_record_condition(&self.thir[scrutinee_id], true_block, false_block);
         } else if self.tcx.sess.instrument_coverage_branch() {
-            self.push_coverage_points_for_branch_outcomes(scrutinee_expr, true_block, false_block);
+            self.push_coverage_points_for_branch_outcomes(
+                &self.thir[scrutinee_id],
+                true_block,
+                false_block,
+            );
         }
     }
 
@@ -225,5 +254,49 @@ impl<'tcx> Builder<'_, 'tcx> {
         // For MC/DC instrumentation, record the encountered operator
         // before lowering the right hand side.
         self.maybe_mcdc_record_operator(expr)
+    }
+
+    /// FIXME: document
+    pub(crate) fn visit_coverage_unary_not(&mut self, unary_not: thir::ExprId) {
+        debug_assert_matches!(
+            self.thir.exprs[unary_not].kind,
+            ExprKind::Unary { op: UnOp::Not, .. }
+        );
+
+        fn visit_unary_not_inner(
+            nots: &mut FxHashMap<thir::ExprId, NotInfo>,
+            thir: &thir::Thir<'_>,
+            expr_id: thir::ExprId,
+            not_info: NotInfo,
+        ) {
+            match nots.entry(expr_id) {
+                Entry::Occupied(_) => return,
+                Entry::Vacant(entry) => entry.insert(not_info),
+            };
+
+            match thir[expr_id].kind {
+                ExprKind::Unary { op: UnOp::Not, arg } => {
+                    // Invert the `is_flipped` flag for the contents of this `!`.
+                    let not_info = NotInfo { is_flipped: !not_info.is_flipped, ..not_info };
+                    visit_unary_not_inner(nots, thir, arg, not_info);
+                }
+                ExprKind::Scope { value, .. } => visit_unary_not_inner(nots, thir, value, not_info),
+                ExprKind::ValueExpr { source } => {
+                    visit_unary_not_inner(nots, thir, source, not_info)
+                }
+                // All other expressions (including `&&` and `||`) don't need any
+                // special handling of their contents, so stop visiting.
+                _ => {}
+            }
+        }
+
+        if let Some(cov_info) = self.coverage_info.as_mut() {
+            visit_unary_not_inner(
+                &mut cov_info.nots,
+                self.thir,
+                unary_not,
+                NotInfo { root_not: unary_not, is_flipped: false },
+            );
+        }
     }
 }

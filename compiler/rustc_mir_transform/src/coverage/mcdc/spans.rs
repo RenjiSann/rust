@@ -1,7 +1,5 @@
 use std::collections::BTreeSet;
-use std::mem;
 
-use rustc_ast::UnOp;
 use rustc_data_structures::fx::FxIndexMap;
 use rustc_hir::{self as hir, HirId};
 use rustc_middle::mir;
@@ -142,8 +140,8 @@ fn choose_mcdc_condition_span<'tcx>(
 ) -> Option<CondSpan> {
     let CondPair { true_bcb, false_bcb, .. } = condition_pair;
 
-    let mut true_bcb = true_bcb?;
-    let mut false_bcb = false_bcb?;
+    let true_bcb = true_bcb?;
+    let false_bcb = false_bcb?;
 
     if !matches!(tcx.hir_node(hir_id), hir::Node::Expr(_)) {
         return None;
@@ -175,17 +173,6 @@ fn choose_mcdc_condition_span<'tcx>(
         && let hir::Node::Expr(parent_expr) = parent
     {
         match parent_expr.kind {
-            // MIR building effectively lowers `if !cond` by treating it as `if cond`
-            // and then swapping the true/false blocks. Here we undo that.
-            hir::ExprKind::Unary(UnOp::Not, not_arg) if not_arg.hir_id == hir_id => {
-                hir_id = parent_expr.hir_id;
-                mem::swap(&mut true_bcb, &mut false_bcb);
-            }
-            // MIR building also discards the no-op cast in `if !(cond as bool)`.
-            // Without this case, we wouldn't be able to recover the outer `!`.
-            hir::ExprKind::Cast(cast_arg, _ty) if cast_arg.hir_id == hir_id => {
-                hir_id = parent_expr.hir_id;
-            }
             // For let-expressions, we recorded the `hir_id` of the scrutinee.
             // We want to use the span of the let-expression itself instead.
             hir::ExprKind::Let(let_expr) if let_expr.init.hir_id == hir_id => {
